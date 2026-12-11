@@ -96,7 +96,7 @@
 - **StartHeader = 32 B**（`make_seven()`，`archive.cpp:1094,1152-1163`）：
   - 前缀 12 B = 6 B 签名 `7z BC AF 27 1C` + 2 B 版本 `00 04` + 4 B 起始头 CRC；
   - 体 20 B = 8 B 下一头部偏移 + 8 B 下一头部长度 + 4 B 头部 CRC。
-- **文件数据 AES-256**：外层 AES coder `{6, 0xF1, 7, 1}`（`archive.cpp:672`）+ 内层压缩 coder；salt 8 B + IV 16 B（`crypto.cpp:261`），CBC 模式，密文按 16 B 对齐（`crypt_size()` 对 7z 走 `align64(n,16)`，`archive.cpp:377-378`）。
+- **文件数据 AES-256**：外层 AES coder `{6, 0xF1, 7, 1}`（`archive.cpp:573`）+ 内层压缩 coder；salt 8 B + IV 16 B（`crypto.cpp:261`），CBC 模式，密文按 16 B 对齐（`crypt_size()` 对 7z 走 `align64(n,16)`，`archive.cpp:377-378`）。
 - **头部加密（`--encrypt-header`，7z + AES-256）**：`seven_header()`（`archive.cpp:561`）序列化出的真实头部整体经 AES-256-CBC 加密（零填充至 16 B），随后追加明文 EncodedHeader 存根；StartHeader 指向存根，存根用 `pack_pos`/`pack_size` 指回密文，故无密码时 7-Zip 与 py7zr 都读不到文件名。
   - 相对明文头部的总增量 = `align16(H) − H`（0–15 B 填充）+ `51` 固定字节 + 3 个变长整数（`pack_pos`、`pack_size`、`H`，各 1–9 B）；`H` 为真实头部长度。`seven_encoded_header()` / `seven_encrypted_header_size()`（`archive.cpp:678-709`）与 `size_of()`（`archive.cpp:925-931`）共用该公式。
   - 存根固定的 51 B：`0x17`(EncodedHeader) + `0x06`(PackInfo) + `0x09` + `0x00` + `0x07`(UnpackInfo) + `0x0B`(Folder) + `0x00` + `0x0C`(CodersUnPackSize) + `0x0A`(CRC) + `0x01` + CRC 4 B + 两个 `0x00` 结束符 + 两个 `su(1)` + coder 头 `0x24` + 4 B AES ID + `su(26)` + 26 B properties（`{0x53, 0x8F}` + salt 8 + IV 16）。
