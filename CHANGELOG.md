@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布（fork siquxhe/Evihcra，fork/roadmap 分支）
+
+### 新增
+
+- ZIP 加密新增 AES-128 / AES-192 / AES-256 三档（`--encryption aes128|aes192|aes256`）：WinZip AES 密钥 / salt / PBKDF2 派生长度按强度参数化（salt 8/12/16 B，每条目数据流开销 20/24/28 B；含双写 `0x9901` 扩展字段后，相对无加密的每条目总增量为 42/46/50 B），默认 `aes256` 的常量、布局与尺寸不变。
+- ZipCrypto 保留为兼容选项：非 `--json` 模式向 stderr 输出弱加密警告，`--json` 模式在 `security_warnings` 数组返回 `zipcrypto_weak`；`formats` 能力 JSON、`--help` 枚举，以及 Windows / macOS / Android 界面的加密选择器同步三档。
+- 测试：interop 增加 AES-128 / AES-192 的 7-Zip 独立解密与错误密码拒绝矩阵；bounds_proof 新增 `--target 1` 下限模式加密尺寸差值断言（ZipCrypto +12、AES-128/192/256 +42/46/50，三档等差 4）；doc_constants 同步参数化后的常量锚点。
+
 ## 0.1.3
 
 ### 新增

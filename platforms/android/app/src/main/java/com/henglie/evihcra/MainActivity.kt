@@ -311,7 +311,7 @@ class MainActivity : ComponentActivity() {
                     Row { Checkbox(vm.maximum, { vm.maximum = it }, enabled = !vm.busy); Text(vm.t("maximum")) }
                     Text(vm.t(if (vm.usingSize()) "size_brief" else "ratio_brief"))
                     if (vm.format in listOf("zip", "7z")) Choice(vm.t("encryption_label"), vm.encryption,
-                        (if (vm.format == "zip") listOf("none", "aes256", "zipcrypto") else listOf("none", "aes256"))
+                        (if (vm.format == "zip") listOf("none", "aes128", "aes192", "aes256", "zipcrypto") else listOf("none", "aes256"))
                             .map { it to if (it == "none") vm.t("none") else it }, !vm.busy) { vm.encryption = it; vm.password = "" }
                     if (vm.encryption != "none") OutlinedTextField(vm.password, { vm.password = it },
                         label = { Text(vm.t("password_label")) }, visualTransformation = PasswordVisualTransformation(),
