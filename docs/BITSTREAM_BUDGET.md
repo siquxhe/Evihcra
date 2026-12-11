@@ -91,13 +91,16 @@
 - 上表"总增量"是相对**同明文、同压缩参数、无加密**且小文件无 ZIP64 的单条目 ZIP。默认 `--target 300` 膨胀模式下固定开销会被填充吸收，尺寸差不直接显现；精确差值由 `tests/bounds_proof.py` 第 8 块在 `--target 1` 下限模式断言（12/42/46/50，三档等差 4）。
 - ZipCrypto 为旧式弱加密，仅为兼容旧软件保留：非 `--json` 模式向 stderr 输出 `zipcrypto_warning`，`--json` 模式在 `security_warnings` 数组返回 `"zipcrypto_weak"`（`archive.cpp:1649-1654`）。
 
-### 2.5 7z 容器与加密现状
+### 2.5 7z 容器与加密
 
-- **StartHeader = 32 B**（`make_seven()`，`archive.cpp:1021,1056-1063`）：
+- **StartHeader = 32 B**（`make_seven()`，`archive.cpp:1094,1152-1163`）：
   - 前缀 12 B = 6 B 签名 `7z BC AF 27 1C` + 2 B 版本 `00 04` + 4 B 起始头 CRC；
   - 体 20 B = 8 B 下一头部偏移 + 8 B 下一头部长度 + 4 B 头部 CRC。
-- **文件数据 AES-256**：外层 AES coder `{6, 0xF1, 7, 1}`（`archive.cpp:548`）+ 内层压缩 coder；salt 8 B + IV 16 B（`crypto.cpp:254`），CBC 模式，密文按 16 B 对齐（`crypt_size()` 对 7z 走 `align64(n,16)`，`archive.cpp:355-356`）。
-- **头部加密尚未实现**：当前 7z 头部（文件名、目录、属性）明文序列化于 `seven_header()`（`archive.cpp:536-639`）；加密文件名对应上游 issue #28。
+- **文件数据 AES-256**：外层 AES coder `{6, 0xF1, 7, 1}`（`archive.cpp:672`）+ 内层压缩 coder；salt 8 B + IV 16 B（`crypto.cpp:261`），CBC 模式，密文按 16 B 对齐（`crypt_size()` 对 7z 走 `align64(n,16)`，`archive.cpp:377-378`）。
+- **头部加密（`--encrypt-header`，7z + AES-256）**：`seven_header()`（`archive.cpp:561`）序列化出的真实头部整体经 AES-256-CBC 加密（零填充至 16 B），随后追加明文 EncodedHeader 存根；StartHeader 指向存根，存根用 `pack_pos`/`pack_size` 指回密文，故无密码时 7-Zip 与 py7zr 都读不到文件名。
+  - 相对明文头部的总增量 = `align16(H) − H`（0–15 B 填充）+ `51` 固定字节 + 3 个变长整数（`pack_pos`、`pack_size`、`H`，各 1–9 B）；`H` 为真实头部长度。`seven_encoded_header()` / `seven_encrypted_header_size()`（`archive.cpp:678-709`）与 `size_of()`（`archive.cpp:925-931`）共用该公式。
+  - 存根固定的 51 B：`0x17`(EncodedHeader) + `0x06`(PackInfo) + `0x09` + `0x00` + `0x07`(UnpackInfo) + `0x0B`(Folder) + `0x00` + `0x0C`(CodersUnPackSize) + `0x0A`(CRC) + `0x01` + CRC 4 B + 两个 `0x00` 结束符 + 两个 `su(1)` + coder 头 `0x24` + 4 B AES ID + `su(26)` + 26 B properties（`{0x53, 0x8F}` + salt 8 + IV 16）。
+  - 加密头部与成员数据流各自独立派生 salt/IV、独立做 2^19 轮 SHA-256；头部不加压缩 coder（7-Zip 自身用 LZMA+AES，但格式允许单 AES coder，7-Zip 与 py7zr 均接受）。
 
 ### 2.6 TAR 最小封装 = 2048 B
 
@@ -182,9 +185,11 @@ python3 tests/bounds_proof.py --exe build/bloatli/evihcra-cli --report evidence/
     {"id": "zip_aes192_overhead", "value": 24, "unit": "B", "source": "src/core/archive.cpp:359", "pattern": "return 24;", "formula": "12+2+10", "note": "AES-192 数据流开销：12 salt + 2 校验 + 10 HMAC"},
     {"id": "zip_aes256_overhead", "value": 28, "unit": "B", "source": "src/core/archive.cpp:361", "pattern": "return 28;", "formula": "16+2+10", "note": "AES-256 数据流开销：16 salt + 2 校验 + 10 HMAC"},
     {"id": "zip_aes_extra_field", "value": 11, "unit": "B", "source": "src/core/archive.cpp:664", "pattern": "0x9901", "formula": "2+2+2+2+1+2", "note": "AES 扩展字段 0x9901，LFH 与 CD 各写一份（每条目 22 B）"},
-    {"id": "seven_start_header", "value": 32, "unit": "B", "source": "src/core/archive.cpp:1021", "pattern": "Bytes.32.", "formula": "12+20", "note": "7z StartHeader 占位 32 B"},
-    {"id": "seven_start_prefix", "value": 12, "unit": "B", "source": "src/core/archive.cpp:1060", "pattern": "0xbc, 0xaf, 0x27, 0x1c", "formula": "8+4", "note": "6 签名 + 2 版本 + 4 起始头 CRC"},
-    {"id": "seven_start_body", "value": 20, "unit": "B", "source": "src/core/archive.cpp:1057", "pattern": "le.start, offset, 8.", "formula": "8+8+4", "note": "偏移 + 长度 + 头部 CRC"},
+    {"id": "seven_start_header", "value": 32, "unit": "B", "source": "src/core/archive.cpp:1095", "pattern": "Bytes.32.", "formula": "12+20", "note": "7z StartHeader 占位 32 B"},
+    {"id": "seven_start_prefix", "value": 12, "unit": "B", "source": "src/core/archive.cpp:1157", "pattern": "0xbc, 0xaf, 0x27, 0x1c", "formula": "8+4", "note": "6 签名 + 2 版本 + 4 起始头 CRC"},
+    {"id": "seven_start_body", "value": 20, "unit": "B", "source": "src/core/archive.cpp:1154", "pattern": "le.start, next_offset, 8.", "formula": "8+8+4", "note": "偏移 + 长度 + 头部 CRC"},
+    {"id": "seven_encoded_header_stub", "value": 51, "unit": "B", "source": "src/core/archive.cpp:678", "pattern": "0x17, 0x06", "formula": null, "note": "头部加密的明文存根固定字节；另加 pack_pos/pack_size/H 三个变长整数"},
+    {"id": "seven_header_aes_block", "value": 16, "unit": "B", "source": "src/core/archive.cpp:705", "pattern": "align64.header_size, 16.", "formula": null, "note": "加密头部按 AES CBC 16 B 块零填充"},
     {"id": "seven_aes_salt", "value": 8, "unit": "B", "source": "src/core/crypto.cpp:254", "pattern": "salt = random_bytes.8.", "formula": null, "note": "7z AES salt"},
     {"id": "seven_aes_iv", "value": 16, "unit": "B", "source": "src/core/crypto.cpp:254", "pattern": "iv = random_bytes.16.", "formula": null, "note": "7z AES CBC IV"},
     {"id": "zip_aes_salt", "value": 16, "unit": "B", "source": "src/core/crypto.cpp:194", "pattern": "salt_len = key_len / 2", "formula": "32//2", "note": "salt = key_len/2；AES-256 key=32 B 故 salt=16 B（128/192 档为 8/12 B）"},
