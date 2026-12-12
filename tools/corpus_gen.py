@@ -175,6 +175,23 @@ def detect_cli_version(exe):
         return "unknown"
 
 
+def detect_capabilities(exe):
+    """Parse `evihcra-cli formats` JSON. Empty dict when unavailable.
+
+    The generator must stay runnable against an older CLI that lacks some
+    encryption tiers (e.g. AES-128/192 before the tier PR lands): unsupported
+    cases are recorded as ``skipped`` instead of failing the whole corpus.
+    """
+    try:
+        proc = run_command([str(exe), "formats"], timeout=30)
+        if proc.returncode != 0:
+            return {}
+        data = json.loads(proc.stdout.decode("utf-8", "replace"))
+        return data if isinstance(data, dict) else {}
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
+        return {}
+
+
 # ---------------------------------------------------------------------------
 # Fixture generation
 # ---------------------------------------------------------------------------
@@ -295,10 +312,30 @@ def cli_case(case_id, fixture_id, fmt, options, password=None, tags=None,
     }
 
 
-def build_cases(profile):
-    cases = []
-    file_fixtures = profile["fixtures"]
+def skip_case(case_id, fixture_id, fmt, reason, tags=None):
+    """A case the installed CLI cannot perform; recorded as skipped."""
+    return {
+        "kind": "skip",
+        "id": case_id,
+        "fixture": fixture_id,
+        "format": fmt,
+        "options": [],
+        "password": None,
+        "tags": tags or ["capability-skip"],
+        "size_model_hint": None,
+        "notes": [reason],
+        "reason": reason,
+    }
 
+
+def build_cases(profile, capabilities=None):
+    capabilities = capabilities or {}
+    file_fixtures = profile["fixtures"]
+    supported_zip = set((capabilities.get("encryption") or {}).get("zip") or [])
+    supported_7z = set((capabilities.get("encryption") or {}).get("7z") or [])
+    header_supported = "7z" in (capabilities.get("header_encryption") or [])
+
+    cases = []
     # A. Every single-file fixture across every format at the exact floor target.
     for fixture_id in file_fixtures:
         for fmt in profile["formats"]:
@@ -334,6 +371,14 @@ def build_cases(profile):
 
     # D. Encryption tiers (ZIP AES-128/192/256 + ZipCrypto, 7z AES-256).
     for tier in profile["encryption_tiers"]:
+        if supported_zip and tier not in supported_zip:
+            cases.append(skip_case(
+                f"repeat-256k-zip-{tier}", "repeat-256k", "zip",
+                f"installed CLI formats JSON does not list ZIP encryption '{tier}' "
+                "(AES-128/192 tiers arrive with the ZIP AES tier PR)",
+                tags=["encryption", "zip", "capability-skip"],
+            ))
+            continue
         cases.append(cli_case(
             f"repeat-256k-zip-{tier}", "repeat-256k", "zip",
             ["--target", "1", "--mtime", "fixed", "--encryption", tier],
@@ -346,12 +391,19 @@ def build_cases(profile):
                 f"WinZip AES-{tier[-3:]} AE-2; Python zipfile cannot decrypt AES, verified with 7-Zip.",
             ],
         ))
-    cases.append(cli_case(
-        "repeat-256k-7z-aes256", "repeat-256k", "7z",
-        ["--target", "1", "--mtime", "fixed", "--encryption", "aes256"],
-        password=DEFAULT_PASSWORD, tags=["encryption", "7z"],
-        notes=["7z AES-256 file-data encryption; member names stay visible without password."],
-    ))
+    if supported_7z and "aes256" not in supported_7z:
+        cases.append(skip_case(
+            "repeat-256k-7z-aes256", "repeat-256k", "7z",
+            "installed CLI formats JSON does not list 7z AES-256 encryption",
+            tags=["encryption", "7z", "capability-skip"],
+        ))
+    else:
+        cases.append(cli_case(
+            "repeat-256k-7z-aes256", "repeat-256k", "7z",
+            ["--target", "1", "--mtime", "fixed", "--encryption", "aes256"],
+            password=DEFAULT_PASSWORD, tags=["encryption", "7z"],
+            notes=["7z AES-256 file-data encryption; member names stay visible without password."],
+        ))
     if profile["tree"]:
         cases.append(cli_case(
             "mixed-tree-zip-aes256", "mixed-tree", "zip",
@@ -367,8 +419,16 @@ def build_cases(profile):
     # E. 7z header encryption (issue #28): names hidden without password.
     if profile["header_encryption"]:
         for fixture_id in ("repeat-256k", "mixed-tree"):
+            case_id = f"{fixture_id}-7z-header"
+            if not header_supported:
+                cases.append(skip_case(
+                    case_id, fixture_id, "7z",
+                    "installed CLI formats JSON does not list header encryption for 7z",
+                    tags=["encryption", "header-encryption", "capability-skip"],
+                ))
+                continue
             cases.append(cli_case(
-                f"{fixture_id}-7z-header", fixture_id, "7z",
+                case_id, fixture_id, "7z",
                 ["--target", "1", "--mtime", "fixed", "--encryption", "aes256",
                  "--encrypt-header"],
                 password=DEFAULT_PASSWORD, tags=["encryption", "header-encryption"],
@@ -724,9 +784,10 @@ def generate(args):
     brotli, brotli_version = detect_brotli()
     cli_version = detect_cli_version(exe)
     exe_sha = sha256_file(exe)
+    capabilities = detect_capabilities(exe)
 
     fixtures_dir, fixture_records = build_fixtures(out_dir, args.seed, profile)
-    cases = build_cases(profile)
+    cases = build_cases(profile, capabilities)
 
     ctx = {
         "sevenzip": sevenzip,
@@ -758,6 +819,15 @@ def generate(args):
             "error": None,
         }
         print(f"[{index}/{len(cases)}] {spec['id']}", flush=True)
+        if spec["kind"] == "skip":
+            record["archive"] = None
+            record["status"] = "skipped"
+            record["error"] = spec.get("reason")
+            record["compatibility_notes"] = list(spec.get("notes", []))
+            print(f"    SKIPPED: {spec.get('reason', '')[:200]}", flush=True)
+            samples.append(record)
+            samples_by_id[record["id"]] = record
+            continue
         try:
             if spec["kind"] == "cli":
                 if spec["fixture"] in ("mixed-tree", "many"):
@@ -827,6 +897,7 @@ def generate(args):
             "sevenzip": sevenzip_version,
             "brotli": brotli_version,
         },
+        "capabilities": capabilities,
         "fixtures": fixture_records,
         "samples": samples,
         "summary": summary,
@@ -867,6 +938,8 @@ def check_corpus(out_dir):
         if not fixture_path.exists() or sha256_file(fixture_path) != fixture["sha256"]:
             failures.append((fixture["id"], "fixture missing or sha256 changed"))
     for record in manifest["samples"]:
+        if record.get("status") == "skipped":
+            continue
         archive_path = out_dir / record["archive"]
         if not archive_path.exists():
             failures.append((record["id"], "archive missing"))
